@@ -1,0 +1,288 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Moneta — Personal Budget Planner</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-icon">M</div>
+        <span>moneta</span>
+      </div>
+
+      <p class="nav-label">MENU</p>
+      <nav>
+        <button class="nav-item active" data-page="dashboard">◫ <span>Overview</span></button>
+        <button class="nav-item" data-page="transactions">↗ <span>Transactions</span></button>
+        <button class="nav-item" data-page="budgets">▤ <span>My Budgets</span></button>
+        <button class="nav-item" data-page="savings">✧ <span>Savings Studio</span></button>
+      </nav>
+
+      <div class="sidebar-bottom">
+        <div class="quote-card">
+          <span>✦ A LITTLE REMINDER</span>
+          <p>Small steps today create a more secure tomorrow.</p>
+        </div>
+        <p class="sidebar-footer">MONETA · YOUR MONEY, YOUR WAY</p>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <p class="eyebrow">YOUR PERSONAL FINANCE SPACE</p>
+          <h1 id="pageTitle">Good things start with a plan.</h1>
+        </div>
+        <div class="top-actions">
+          <select id="monthSelect" aria-label="Select month"></select>
+          <button class="undo-btn" id="undoBtn" title="Undo last action">↶ Undo</button>
+        </div>
+      </header>
+
+      <section class="page active" id="dashboard">
+        <div class="welcome-row">
+          <div>
+            <p class="eyebrow">MONTHLY SNAPSHOT</p>
+            <h2>Your money at a glance.</h2>
+            <p class="muted">A clearer picture of where your money goes.</p>
+          </div>
+          <button class="primary-btn" id="addExpenseBtn">＋ Add expense</button>
+        </div>
+
+        <div class="stats-grid">
+          <article class="stat-card dark-card">
+            <span>MONTHLY BUDGET</span>
+            <h2 id="totalBudget">₹0</h2>
+            <p>Your spending limit</p>
+          </article>
+          <article class="stat-card">
+            <span>TOTAL SPENT</span>
+            <h2 id="totalSpent">₹0</h2>
+            <p id="spentCaption">This month</p>
+          </article>
+          <article class="stat-card">
+            <span>REMAINING</span>
+            <h2 id="remaining">₹0</h2>
+            <p>Money left to use</p>
+          </article>
+          <article class="stat-card">
+            <span>SAVINGS</span>
+            <h2 id="totalSavings">₹0</h2>
+            <p>Saved this month</p>
+          </article>
+        </div>
+
+        <div class="content-grid">
+          <section class="panel budget-overview">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">SPENDING PLAN</p>
+                <h3>Budget progress</h3>
+              </div>
+              <button class="text-btn" data-goto="budgets">Manage budgets →</button>
+            </div>
+            <div class="progress-info">
+              <strong id="budgetPercent">0%</strong>
+              <span id="budgetProgressText">₹0 of ₹0 spent</span>
+            </div>
+            <div class="progress-track"><div id="overallProgress" class="progress-fill"></div></div>
+            <div id="categoryProgress" class="category-list"></div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">WHERE IT GOES</p>
+                <h3>Payment methods</h3>
+              </div>
+            </div>
+            <div id="paymentBreakdown" class="payment-list"></div>
+          </section>
+        </div>
+
+        <section class="panel transactions-panel">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">YOUR LATEST ACTIVITY</p>
+              <h3>Recent transactions</h3>
+            </div>
+            <button class="text-btn" data-goto="transactions">View all →</button>
+          </div>
+          <div id="recentTransactions"></div>
+        </section>
+      </section>
+
+      <section class="page" id="transactions">
+        <div class="page-heading">
+          <div>
+            <p class="eyebrow">YOUR MONEY MOVEMENT</p>
+            <h2>Transactions</h2>
+            <p class="muted">Every little expense, all in one place.</p>
+          </div>
+          <div class="heading-actions">
+            <button class="secondary-btn" id="exportBtn">↓ Export CSV</button>
+            <button class="primary-btn" id="addExpenseBtn2">＋ Add expense</button>
+          </div>
+        </div>
+        <section class="panel">
+          <div class="panel-heading">
+            <h3>All transactions</h3>
+            <select id="categoryFilter">
+              <option value="all">All categories</option>
+            </select>
+          </div>
+          <div id="allTransactions"></div>
+        </section>
+      </section>
+
+      <section class="page" id="budgets">
+        <div class="page-heading">
+          <div>
+            <p class="eyebrow">PLAN WITH PURPOSE</p>
+            <h2>My budgets</h2>
+            <p class="muted">Give every rupee a little direction.</p>
+          </div>
+        </div>
+
+        <section class="panel overall-budget-panel">
+          <div>
+            <p class="eyebrow">YOUR MONTHLY LIMIT</p>
+            <h3>Overall budget</h3>
+            <p class="muted">Set the maximum amount you want to spend this month.</p>
+          </div>
+          <div class="budget-edit">
+            <strong id="budgetDisplay">₹0</strong>
+            <button class="secondary-btn" id="editBudgetBtn">Edit budget</button>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">SPENDING CATEGORIES</p>
+              <h3>Category limits</h3>
+            </div>
+            <button class="secondary-btn" id="addCategoryBtn">＋ Add category</button>
+          </div>
+          <div id="budgetEditor" class="budget-editor"></div>
+        </section>
+      </section>
+
+      <section class="page" id="savings">
+        <div class="page-heading">
+          <div>
+            <p class="eyebrow">MAKE ROOM FOR TOMORROW</p>
+            <h2>Savings studio</h2>
+            <p class="muted">Little contributions add up to big possibilities.</p>
+          </div>
+        </div>
+
+        <div class="stats-grid savings-stats">
+          <article class="stat-card dark-card">
+            <span>SAVED THIS MONTH</span>
+            <h2 id="savingsThisMonth">₹0</h2>
+            <p>Your monthly contributions</p>
+          </article>
+          <article class="stat-card">
+            <span>MONTHLY TARGET</span>
+            <h2 id="savingsTarget">₹0</h2>
+            <p>Your savings goal</p>
+          </article>
+          <article class="stat-card">
+            <span>ALL GOALS</span>
+            <h2 id="goalTotal">₹0</h2>
+            <p>Total saved across goals</p>
+          </article>
+        </div>
+
+        <section class="panel savings-target-panel">
+          <div>
+            <p class="eyebrow">MONTHLY SAVINGS GOAL</p>
+            <h3>Build your savings habit</h3>
+            <p class="muted">Choose an amount you want to save every month.</p>
+          </div>
+          <button class="secondary-btn" id="editSavingsTarget">Set target</button>
+        </section>
+
+        <section class="panel">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">YOUR FUTURE PLANS</p>
+              <h3>Savings goals</h3>
+            </div>
+            <button class="primary-btn" id="addGoalBtn">＋ Create goal</button>
+          </div>
+          <div id="goalsList" class="goals-grid"></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">MONTHLY ACTIVITY</p>
+              <h3>Savings contributions</h3>
+            </div>
+            <div class="heading-actions">
+              <button class="secondary-btn" id="withdrawSavingsBtn">− Withdraw</button>
+              <button class="primary-btn" id="addSavingsBtn">＋ Add savings</button>
+            </div>
+          </div>
+          <div id="savingsActivity"></div>
+        </section>
+      </section>
+    </main>
+  </div>
+
+  <div class="modal-backdrop" id="modalBackdrop">
+    <div class="modal">
+      <div class="modal-heading">
+        <div>
+          <p class="eyebrow" id="modalEyebrow">MONETA</p>
+          <h2 id="modalTitle">Add expense</h2>
+        </div>
+        <button class="close-btn" id="closeModal">×</button>
+      </div>
+      <form id="expenseForm">
+        <input type="hidden" id="expenseId">
+        <label>Expense name
+          <input id="expenseName" type="text" placeholder="e.g. Lunch, groceries..." required maxlength="60">
+        </label>
+        <label>Amount (₹)
+          <input id="expenseAmount" type="number" min="1" step="0.01" placeholder="0.00" required>
+        </label>
+        <label>Category
+          <select id="expenseCategory" required></select>
+        </label>
+        <label>Payment method
+          <select id="expensePayment">
+            <option>UPI</option>
+            <option>Cash</option>
+            <option>Card</option>
+            <option>Other</option>
+          </select>
+        </label>
+        <label>Date
+          <input id="expenseDate" type="date" required>
+        </label>
+        <label>Note (optional)
+          <input id="expenseNote" type="text" placeholder="Add a little note..." maxlength="120">
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="secondary-btn" id="cancelModal">Cancel</button>
+          <button type="submit" class="primary-btn">Save expense</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+  <script src="script.js"></script>
+</body>
+</html>
