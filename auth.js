@@ -11,6 +11,8 @@ const authMessage = document.getElementById("authMessage");
 const submitButton = document.getElementById("authSubmit");
 
 function showAuthMessage(message, isError = false) {
+  if (!authMessage) return;
+
   authMessage.textContent = message;
   authMessage.className = isError
     ? "auth-message error"
@@ -44,7 +46,7 @@ function setAuthMode(mode) {
 }
 
 function openDashboard(user) {
-  if (dashboardLoaded) return;
+  if (dashboardLoaded || !user) return;
 
   dashboardLoaded = true;
   window.monetaUser = user;
@@ -54,12 +56,16 @@ function openDashboard(user) {
   document.getElementById("userEmail").textContent = user.email || "";
 
   const script = document.createElement("script");
-  script.src = "script.js";
+
+  // Change this version whenever script.js is updated.
+  script.src = "script.js?v=20261212-1";
+  script.async = true;
 
   script.onerror = () => {
     dashboardLoaded = false;
     document.getElementById("appContent").hidden = true;
     document.getElementById("authScreen").hidden = false;
+
     showAuthMessage(
       "Could not load your dashboard. Please refresh.",
       true
@@ -70,15 +76,16 @@ function openDashboard(user) {
 }
 
 async function checkSession() {
-  const { data, error } = await client.auth.getSession();
+  try {
+    const { data, error } = await client.auth.getSession();
 
-  if (error) {
+    if (error) throw error;
+
+    if (data.session) {
+      openDashboard(data.session.user);
+    }
+  } catch (error) {
     showAuthMessage(error.message, true);
-    return;
-  }
-
-  if (data.session) {
-    openDashboard(data.session.user);
   }
 }
 
@@ -146,14 +153,15 @@ document.getElementById("authSwitchButton").addEventListener("click", () => {
 });
 
 document.getElementById("logoutButton").addEventListener("click", async () => {
-  const { error } = await client.auth.signOut();
+  try {
+    const { error } = await client.auth.signOut();
 
-  if (error) {
+    if (error) throw error;
+
+    window.location.reload();
+  } catch (error) {
     alert(error.message);
-    return;
   }
-
-  window.location.reload();
 });
 
 if (!client) {

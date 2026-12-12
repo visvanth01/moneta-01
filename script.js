@@ -1,5 +1,8 @@
 
+"use strict";
+
 const STORAGE_KEY = "moneta_budget_planner_v2";
+const MAX_HISTORY = 30;
 
 const DEFAULT_CATEGORIES = [
   "Food", "Transport", "Shopping", "Bills",
@@ -36,14 +39,21 @@ function freshData() {
   };
 }
 
-function loadData() {
+// Never load the shared legacy key here.
+// database.js handles the one-time migration after authentication.
+function loadUserCache() {
   try {
-    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
+    const key = `${STORAGE_KEY}_${window.monetaUser.id}`;
+    const saved = JSON.parse(localStorage.getItem(key));
+
     if (!saved || typeof saved !== "object") return freshData();
+
     return {
       ...freshData(),
       ...saved,
       categories: Array.isArray(saved.categories) ? saved.categories : [...DEFAULT_CATEGORIES],
+      categoryBudgets: saved.categoryBudgets && typeof saved.categoryBudgets === "object"
+        ? saved.categoryBudgets : {},
       expenses: Array.isArray(saved.expenses) ? saved.expenses : [],
       savings: Array.isArray(saved.savings) ? saved.savings : [],
       goals: Array.isArray(saved.goals) ? saved.goals : [],
@@ -54,12 +64,33 @@ function loadData() {
   }
 }
 
-let data = loadData();
+let data = freshData();
 let selectedMonth = currentMonth();
 let toastTimer;
+let cloudReady = false;
+let lastQueuedData = "";
 
 function saveData() {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+  const serialized = JSON.stringify(data);
+
+  // Save only to this signed-in user's local cache.
+  if (window.monetaUser?.id) {
+    const localKey = `${STORAGE_KEY}_${window.monetaUser.id}`;
+    localStorage.setItem(localKey, serialized);
+  }
+
+  // Do not sync until cloud initialization succeeds.
+  if (!cloudReady || !window.MonetaCloud) return;
+
+  if (serialized === lastQueuedData) return;
+
+  lastQueuedData = serialized;
+
+  window.MonetaCloud.save(data).catch(error => {
+    console.error("Moneta cloud save failed:", error);
+    lastQueuedData = "";
+    showToast("Cloud save failed. Your local data is safe. Try again later.");
+  });
 }
 
 function monthData(key) {
@@ -95,13 +126,15 @@ function snapshot() {
 function performChange(label, callback) {
   const before = snapshot();
   callback();
+
   data.activity.unshift({
     id: uid(),
     label,
     date: new Date().toISOString(),
     before
   });
-  data.activity = data.activity.slice(0, 30);
+
+  data.activity = data.activity.slice(0, MAX_HISTORY);
   saveData();
   render();
   showToast(label);
@@ -147,6 +180,7 @@ function setPage(page) {
   document.querySelectorAll(".page").forEach(section => {
     section.classList.toggle("active", section.id === page);
   });
+
   document.querySelectorAll(".nav-item").forEach(button => {
     button.classList.toggle("active", button.dataset.page === page);
   });
@@ -166,10 +200,16 @@ function populateMonthSelect() {
   const select = $("monthSelect");
   const months = new Set([currentMonth(), selectedMonth]);
 
-  data.expenses.forEach(item => months.add(item.date.slice(0, 7)));
-  data.savings.forEach(item => months.add(item.date.slice(0, 7)));
+  data.expenses.forEach(item => {
+    if (item.date) months.add(item.date.slice(0, 7));
+  });
+
+  data.savings.forEach(item => {
+    if (item.date) months.add(item.date.slice(0, 7));
+  });
 
   const sorted = [...months].sort().reverse();
+
   select.innerHTML = sorted.map(month => {
     const label = new Date(month + "-01T00:00:00").toLocaleDateString("en-IN", {
       month: "long", year: "numeric"
@@ -207,11 +247,14 @@ function renderDashboard() {
   $("overallProgress").style.background = percent > 100 ? "var(--red)" : "var(--terracotta)";
 
   const categories = data.categories;
+
   $("categoryProgress").innerHTML = categories.map(category => {
     const spentInCategory = monthData().filter(item => item.category === category)
       .reduce((sum, item) => sum + Number(item.amount), 0);
+
     const limit = Number(data.categoryBudgets[category] || 0);
     const ratio = limit > 0 ? Math.min(spentInCategory / limit * 100, 100) : 0;
+
     return `
       <div class="category-row">
         <div class="category-meta">
@@ -223,19 +266,26 @@ function renderDashboard() {
   }).join("");
 
   const payments = ["UPI", "Cash", "Card", "Other"];
+
   $("paymentBreakdown").innerHTML = payments.map(method => {
     const amount = monthData()
       .filter(item => item.payment === method)
       .reduce((sum, item) => sum + Number(item.amount), 0);
+
     return `<div class="payment-row"><strong>${method}</strong><span>${money(amount)}</span></div>`;
   }).join("");
 
-  const recent = [...monthData()].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 5);
+  const recent = [...monthData()]
+    .sort((a, b) => b.date.localeCompare(a.date))
+    .slice(0, 5);
+
   $("recentTransactions").innerHTML = transactionHTML(recent, false);
 }
 
 function transactionHTML(items, actions = true) {
-  if (!items.length) return `<div class="empty-state">Nothing here yet. Add your first expense to get started.</div>`;
+  if (!items.length) {
+    return `<div class="empty-state">Nothing here yet. Add your first expense to get started.</div>`;
+  }
 
   return `<div class="transaction-list">${items.map(item => `
     <div class="transaction">
@@ -254,14 +304,18 @@ function transactionHTML(items, actions = true) {
 
 function renderTransactions() {
   const filter = $("categoryFilter").value || "all";
-  const previousFilter = filter;
 
   $("categoryFilter").innerHTML = `<option value="all">All categories</option>` +
-    data.categories.map(category => `<option value="${escapeHTML(category)}">${escapeHTML(category)}</option>`).join("");
-  $("categoryFilter").value = data.categories.includes(previousFilter) ? previousFilter : "all";
+    data.categories.map(category =>
+      `<option value="${escapeHTML(category)}">${escapeHTML(category)}</option>`
+    ).join("");
+
+  $("categoryFilter").value = data.categories.includes(filter) ? filter : "all";
 
   const chosen = $("categoryFilter").value;
-  const items = monthData().filter(item => chosen === "all" || item.category === chosen)
+
+  const items = monthData()
+    .filter(item => chosen === "all" || item.category === chosen)
     .sort((a, b) => b.date.localeCompare(a.date));
 
   $("allTransactions").innerHTML = transactionHTML(items, true);
@@ -269,6 +323,7 @@ function renderTransactions() {
 
 function renderBudgets() {
   $("budgetDisplay").textContent = money(data.overallBudget);
+
   $("budgetEditor").innerHTML = data.categories.map(category => `
     <div class="budget-edit-row">
       <strong>${escapeHTML(category)}</strong>
@@ -281,7 +336,10 @@ function renderBudgets() {
 
 function renderSavings() {
   const saved = totalSaved();
-  const goalTotal = data.goals.reduce((sum, goal) => sum + Math.max(0, goalSaved(goal.id)), 0);
+
+  const goalTotal = data.goals.reduce(
+    (sum, goal) => sum + Math.max(0, goalSaved(goal.id)), 0
+  );
 
   $("savingsThisMonth").textContent = money(saved);
   $("savingsTarget").textContent = money(data.savingsTarget);
@@ -291,6 +349,7 @@ function renderSavings() {
     const amount = Math.max(0, goalSaved(goal.id));
     const target = Number(goal.target || 0);
     const percent = target > 0 ? Math.min(amount / target * 100, 100) : 0;
+
     return `
       <article class="goal-card">
         <p class="eyebrow">SAVINGS GOAL</p>
@@ -305,9 +364,12 @@ function renderSavings() {
           <button class="icon-btn" data-delete-goal="${goal.id}">Delete</button>
         </div>
       </article>`;
-  }).join("") : `<div class="empty-state">No savings goals yet. Create one for something you're looking forward to.</div>`;
+  }).join("") : `
+    <div class="empty-state">No savings goals yet. Create one for something you're looking forward to.</div>`;
 
-  const activities = monthSavings(selectedMonth).sort((a, b) => b.date.localeCompare(a.date));
+  const activities = monthSavings(selectedMonth)
+    .sort((a, b) => b.date.localeCompare(a.date));
+
   $("savingsActivity").innerHTML = activities.length ? activities.map(item => `
     <div class="transaction">
       <div class="transaction-icon">${item.type === "deposit" ? "＋" : "−"}</div>
@@ -318,7 +380,8 @@ function renderSavings() {
       <div class="transaction-amount" style="color:${item.type === "deposit" ? "var(--green)" : "var(--red)"}">
         ${item.type === "deposit" ? "+" : "−"} ${money(item.amount)}
       </div>
-    </div>`).join("") : `<div class="empty-state">Your savings activity will appear here.</div>`;
+    </div>`).join("") : `
+    <div class="empty-state">Your savings activity will appear here.</div>`;
 }
 
 function openExpenseModal(item = null) {
@@ -334,6 +397,7 @@ function openExpenseModal(item = null) {
   $("expenseCategory").innerHTML = data.categories.map(category =>
     `<option value="${escapeHTML(category)}">${escapeHTML(category)}</option>`
   ).join("");
+
   $("expenseCategory").value = item?.category || data.categories[0];
 
   $("modalBackdrop").classList.add("show");
@@ -349,6 +413,7 @@ $("expenseForm").addEventListener("submit", event => {
 
   const id = $("expenseId").value;
   const amount = Number($("expenseAmount").value);
+
   if (!Number.isFinite(amount) || amount <= 0) {
     alert("Please enter a valid amount.");
     return;
@@ -367,8 +432,10 @@ $("expenseForm").addEventListener("submit", event => {
   if (!item.name || !item.date) return;
 
   const key = item.date.slice(0, 7);
+
   performChange(id ? "Expense updated" : "Expense added", () => {
     const index = data.expenses.findIndex(expense => expense.id === id);
+
     if (index >= 0) data.expenses[index] = item;
     else data.expenses.push(item);
   });
@@ -386,6 +453,7 @@ function editExpense(id) {
 function deleteExpense(id) {
   const item = data.expenses.find(expense => expense.id === id);
   if (!item || !confirm(`Delete "${item.name}"?`)) return;
+
   performChange("Expense deleted", () => {
     data.expenses = data.expenses.filter(expense => expense.id !== id);
   });
@@ -394,19 +462,24 @@ function deleteExpense(id) {
 function editOverallBudget() {
   const value = prompt("Enter your monthly budget in ₹:", data.overallBudget || "");
   if (value === null) return;
+
   const amount = Number(value);
   if (!Number.isFinite(amount) || amount < 0) return alert("Enter a valid budget.");
+
   performChange("Monthly budget updated", () => data.overallBudget = amount);
 }
 
 function addCategory() {
   const name = prompt("Enter a new category name:");
   if (!name) return;
+
   const clean = name.trim();
   if (!clean) return;
+
   if (data.categories.some(c => c.toLowerCase() === clean.toLowerCase())) {
     return alert("That category already exists.");
   }
+
   performChange("Category added", () => {
     data.categories.push(clean);
   });
@@ -414,17 +487,22 @@ function addCategory() {
 
 function removeCategory(name) {
   const used = data.expenses.some(item => item.category === name);
+
   const message = used
     ? `"${name}" is used by existing expenses. Remove it anyway? Those expenses will be moved to Other.`
     : `Remove "${name}"?`;
+
   if (!confirm(message)) return;
 
   performChange("Category removed", () => {
     data.categories = data.categories.filter(c => c !== name);
+
     if (!data.categories.includes("Other")) data.categories.push("Other");
+
     data.expenses.forEach(item => {
       if (item.category === name) item.category = "Other";
     });
+
     delete data.categoryBudgets[name];
   });
 }
@@ -432,31 +510,52 @@ function removeCategory(name) {
 function setCategoryBudget(input) {
   const category = input.dataset.categoryBudget;
   const amount = Number(input.value || 0);
-  if (!Number.isFinite(amount) || amount < 0) return alert("Enter a valid limit.");
+
+  if (!Number.isFinite(amount) || amount < 0) {
+    return alert("Enter a valid limit.");
+  }
+
   performChange("Category budget updated", () => {
     data.categoryBudgets[category] = amount;
   });
 }
 
 function setSavingsTarget() {
-  const value = prompt("How much would you like to save each month? (₹)", data.savingsTarget || "");
+  const value = prompt(
+    "How much would you like to save each month? (₹)",
+    data.savingsTarget || ""
+  );
+
   if (value === null) return;
+
   const amount = Number(value);
   if (!Number.isFinite(amount) || amount < 0) return alert("Enter a valid amount.");
+
   performChange("Savings target updated", () => data.savingsTarget = amount);
 }
 
 function createGoal(existing = null) {
   const name = prompt("What are you saving for?", existing?.name || "");
   if (name === null || !name.trim()) return;
-  const targetText = prompt("What is your target amount in ₹?", existing?.target || "");
+
+  const targetText = prompt(
+    "What is your target amount in ₹?",
+    existing?.target || ""
+  );
+
   if (targetText === null) return;
+
   const target = Number(targetText);
-  if (!Number.isFinite(target) || target <= 0) return alert("Enter a valid target amount.");
+  if (!Number.isFinite(target) || target <= 0) {
+    return alert("Enter a valid target amount.");
+  }
 
   const date = prompt("Target date (YYYY-MM-DD), optional:", existing?.date || "");
   if (date === null) return;
-  if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) return alert("Use YYYY-MM-DD for the date.");
+
+  if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    return alert("Use YYYY-MM-DD for the date.");
+  }
 
   performChange(existing ? "Savings goal updated" : "Savings goal created", () => {
     if (existing) {
@@ -470,24 +569,41 @@ function createGoal(existing = null) {
 
 function deleteGoal(id) {
   const goal = data.goals.find(g => g.id === id);
-  if (!goal || !confirm(`Delete the "${goal.name}" goal? Its contribution history will remain in your savings activity.`)) return;
+
+  if (!goal || !confirm(
+    `Delete the "${goal.name}" goal? Its contribution history will remain in your savings activity.`
+  )) return;
+
   performChange("Savings goal deleted", () => {
     data.goals = data.goals.filter(g => g.id !== id);
   });
 }
 
 function savingsTransaction(type, goalId = null) {
-  const amountText = prompt(`Enter amount to ${type === "deposit" ? "add" : "withdraw"} (₹):`);
+  const amountText = prompt(
+    `Enter amount to ${type === "deposit" ? "add" : "withdraw"} (₹):`
+  );
+
   if (amountText === null) return;
+
   const amount = Number(amountText);
-  if (!Number.isFinite(amount) || amount <= 0) return alert("Enter a valid amount.");
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return alert("Enter a valid amount.");
+  }
 
   if (type === "withdraw") {
     const available = goalId ? goalSaved(goalId) : totalSaved();
-    if (amount > available) return alert("You cannot withdraw more than the available savings.");
+
+    if (amount > available) {
+      return alert("You cannot withdraw more than the available savings.");
+    }
   }
 
-  const note = prompt("Add a note (optional):", type === "deposit" ? "Savings deposit" : "Savings withdrawal");
+  const note = prompt(
+    "Add a note (optional):",
+    type === "deposit" ? "Savings deposit" : "Savings withdrawal"
+  );
+
   if (note === null) return;
 
   performChange(type === "deposit" ? "Savings added" : "Savings withdrawn", () => {
@@ -504,6 +620,7 @@ function savingsTransaction(type, goalId = null) {
 
 function exportCSV() {
   const items = monthData();
+
   if (!items.length) return showToast("No transactions to export.");
 
   const rows = [
@@ -520,9 +637,11 @@ function exportCSV() {
   const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
+
   link.href = url;
   link.download = `moneta-transactions-${selectedMonth}.csv`;
   link.click();
+
   URL.revokeObjectURL(url);
   showToast("CSV exported");
 }
@@ -551,6 +670,7 @@ $("exportBtn").addEventListener("click", exportCSV);
 // Modal controls
 $("closeModal").addEventListener("click", closeModal);
 $("cancelModal").addEventListener("click", closeModal);
+
 $("modalBackdrop").addEventListener("click", event => {
   if (event.target === $("modalBackdrop")) closeModal();
 });
@@ -560,6 +680,7 @@ $("monthSelect").addEventListener("change", event => {
   selectedMonth = event.target.value;
   render();
 });
+
 $("categoryFilter").addEventListener("change", renderTransactions);
 
 // Dynamic action buttons
@@ -570,13 +691,21 @@ document.addEventListener("click", event => {
   if (button.dataset.editExpense) editExpense(button.dataset.editExpense);
   if (button.dataset.deleteExpense) deleteExpense(button.dataset.deleteExpense);
   if (button.dataset.removeCategory) removeCategory(button.dataset.removeCategory);
+
   if (button.dataset.editGoal) {
     const goal = data.goals.find(g => g.id === button.dataset.editGoal);
     if (goal) createGoal(goal);
   }
+
   if (button.dataset.deleteGoal) deleteGoal(button.dataset.deleteGoal);
-  if (button.dataset.goalDeposit) savingsTransaction("deposit", button.dataset.goalDeposit);
-  if (button.dataset.goalWithdraw) savingsTransaction("withdraw", button.dataset.goalWithdraw);
+
+  if (button.dataset.goalDeposit) {
+    savingsTransaction("deposit", button.dataset.goalDeposit);
+  }
+
+  if (button.dataset.goalWithdraw) {
+    savingsTransaction("withdraw", button.dataset.goalWithdraw);
+  }
 });
 
 // Save category budgets when edited
@@ -586,5 +715,29 @@ $("budgetEditor").addEventListener("change", event => {
   }
 });
 
-// Initial setup
-render();
+// Initialize only after the authenticated user's cloud data is loaded.
+async function startMoneta() {
+  try {
+    if (!window.MonetaCloud) {
+      throw new Error("Moneta cloud database module is missing.");
+    }
+
+    data = await window.MonetaCloud.initialize(freshData());
+
+    cloudReady = true;
+    lastQueuedData = JSON.stringify(data);
+
+    render();
+  } catch (error) {
+    console.error("Moneta startup failed:", error);
+
+    // If the cloud is unavailable, use only this user's local cache.
+    data = loadUserCache();
+    cloudReady = false;
+
+    render();
+    showToast("Cloud connection unavailable. Changes are saved on this device only.");
+  }
+}
+
+startMoneta();

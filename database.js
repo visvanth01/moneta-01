@@ -3,8 +3,11 @@
 
 window.MonetaCloud = (() => {
   const client = window.supabaseClient;
+
   const LEGACY_KEY = "moneta_budget_planner_v2";
   const MIGRATION_KEY = "moneta_legacy_migration_owner_v1";
+  const CACHE_PREFIX = "moneta_budget_planner_v2_";
+  const MIGRATION_PREFIX = "moneta_migration_state_v1_";
 
   let userId = null;
   let cacheKey = null;
@@ -19,13 +22,20 @@ window.MonetaCloud = (() => {
   }
 
   function newUUID() {
-    return crypto.randomUUID();
+    if (globalThis.crypto?.randomUUID) {
+      return globalThis.crypto.randomUUID();
+    }
+
+    throw new Error("Your browser cannot generate secure record IDs. Please use an updated browser.");
   }
 
   function readLocal(key) {
     try {
       const value = JSON.parse(localStorage.getItem(key));
-      return value && typeof value === "object" ? value : null;
+
+      return value && typeof value === "object" && !Array.isArray(value)
+        ? value
+        : null;
     } catch {
       return null;
     }
@@ -38,34 +48,62 @@ window.MonetaCloud = (() => {
     };
 
     data.categories = Array.isArray(data.categories)
-      ? data.categories : [...defaults.categories];
+      ? data.categories
+      : [...defaults.categories];
 
     data.expenses = Array.isArray(data.expenses) ? data.expenses : [];
     data.savings = Array.isArray(data.savings) ? data.savings : [];
     data.goals = Array.isArray(data.goals) ? data.goals : [];
     data.activity = Array.isArray(data.activity) ? data.activity : [];
-    data.categoryBudgets = data.categoryBudgets || {};
 
-    const idMap = new Map();
+    if (
+      !data.categoryBudgets ||
+      typeof data.categoryBudgets !== "object" ||
+      Array.isArray(data.categoryBudgets)
+    ) {
+      data.categoryBudgets = {};
+    }
 
-    for (const collection of ["expenses", "savings", "goals"]) {
+    // Normalize goal IDs first so savings transactions can reference them.
+    const goalIdMap = new Map();
+
+    data.goals.forEach(goal => {
+      const oldId = goal.id;
+
+      if (!isUUID(oldId)) {
+        goal.id = newUUID();
+
+        if (oldId) {
+          goalIdMap.set(oldId, goal.id);
+        }
+      }
+    });
+
+    // Normalize IDs for the other collections.
+    for (const collection of ["expenses", "savings", "activity"]) {
       data[collection].forEach(item => {
-        const oldId = item.id;
-
-        if (!isUUID(oldId)) {
+        if (!isUUID(item.id)) {
           item.id = newUUID();
-          if (oldId) idMap.set(oldId, item.id);
         }
       });
     }
 
+    // Only goal IDs are remapped here.
     data.savings.forEach(item => {
-      if (item.goalId && idMap.has(item.goalId)) {
-        item.goalId = idMap.get(item.goalId);
+      if (item.goalId && goalIdMap.has(item.goalId)) {
+        item.goalId = goalIdMap.get(item.goalId);
       }
     });
 
     return data;
+  }
+
+  function check(result, description) {
+    if (result.error) {
+      throw new Error(`${description}: ${result.error.message}`);
+    }
+
+    return result.data;
   }
 
   function settingsRecord(data) {
@@ -109,130 +147,131 @@ window.MonetaCloud = (() => {
       id: item.id,
       user_id: userId,
       goal_id: goalIds.has(item.goalId) ? item.goalId : null,
-      transaction_type: item.type === "withdraw" ? "withdrawal" : "deposit",
+      transaction_type:
+        item.type === "withdraw" ? "withdrawal" : "deposit",
       amount: Number(item.amount),
       transaction_date: item.date,
       note: item.note || ""
     }));
   }
 
-  async function check(result, description) {
-    if (result.error) {
-      throw new Error(`${description}: ${result.error.message}`);
-    }
-    return result.data;
+  async function upsertRecords(table, records, description) {
+    if (!records.length) return;
+
+    check(
+      await client.from(table).upsert(records, { onConflict: "id" }),
+      description
+    );
   }
 
   async function writeAll(data) {
-    await check(
+    check(
       await client.from("user_settings")
         .upsert(settingsRecord(data), { onConflict: "user_id" }),
       "Saving settings failed"
     );
 
-    const expenses = expenseRecords(data);
-    if (expenses.length) {
-      await check(
-        await client.from("expenses").upsert(expenses, { onConflict: "id" }),
-        "Saving expenses failed"
-      );
-    }
+    await upsertRecords(
+      "savings_goals",
+      goalRecords(data),
+      "Saving goals failed"
+    );
 
-    const goals = goalRecords(data);
-    if (goals.length) {
-      await check(
-        await client.from("savings_goals").upsert(goals, { onConflict: "id" }),
-        "Saving goals failed"
-      );
-    }
+    await upsertRecords(
+      "expenses",
+      expenseRecords(data),
+      "Saving expenses failed"
+    );
 
-    const savings = savingsRecords(data);
-    if (savings.length) {
-      await check(
-        await client.from("savings_transactions").upsert(savings, { onConflict: "id" }),
-        "Saving savings transactions failed"
-      );
-    }
+    await upsertRecords(
+      "savings_transactions",
+      savingsRecords(data),
+      "Saving savings transactions failed"
+    );
   }
 
-  async function syncCollection(table, previous, current) {
+  async function deleteRemovedRows(table, previous, current) {
     const currentIds = new Set(current.map(item => item.id));
+
     const removedIds = previous
       .filter(item => !currentIds.has(item.id))
       .map(item => item.id);
 
-    if (removedIds.length) {
-      await check(
-        await client.from(table)
-          .delete()
-          .eq("user_id", userId)
-          .in("id", removedIds),
-        `Deleting from ${table} failed`
-      );
-    }
+    if (!removedIds.length) return;
+
+    check(
+      await client.from(table)
+        .delete()
+        .eq("user_id", userId)
+        .in("id", removedIds),
+      `Deleting from ${table} failed`
+    );
   }
 
   async function sync(data) {
     const current = clone(data);
+
     const previous = lastSynced || {
       expenses: [],
       goals: [],
       savings: []
     };
 
-    await check(
+    // Upsert goals, expenses and savings before deleting removed records.
+    // This also detaches savings transactions from goals that were deleted.
+    check(
       await client.from("user_settings")
         .upsert(settingsRecord(current), { onConflict: "user_id" }),
       "Saving settings failed"
     );
 
-    await syncCollection("expenses", previous.expenses, current.expenses);
-    await syncCollection("savings_goals", previous.goals, current.goals);
-    await syncCollection("savings_transactions", previous.savings, current.savings);
+    await upsertRecords(
+      "savings_goals",
+      goalRecords(current),
+      "Saving goals failed"
+    );
 
-    const expenses = expenseRecords(current);
-    if (expenses.length) {
-      await check(
-        await client.from("expenses").upsert(expenses, { onConflict: "id" }),
-        "Saving expenses failed"
-      );
-    }
+    await upsertRecords(
+      "expenses",
+      expenseRecords(current),
+      "Saving expenses failed"
+    );
 
-    const goals = goalRecords(current);
-    if (goals.length) {
-      await check(
-        await client.from("savings_goals").upsert(goals, { onConflict: "id" }),
-        "Saving goals failed"
-      );
-    }
+    await upsertRecords(
+      "savings_transactions",
+      savingsRecords(current),
+      "Saving savings transactions failed"
+    );
 
-    const savings = savingsRecords(current);
-    if (savings.length) {
-      await check(
-        await client.from("savings_transactions").upsert(savings, { onConflict: "id" }),
-        "Saving savings transactions failed"
-      );
-    }
+    await deleteRemovedRows(
+      "savings_transactions",
+      previous.savings,
+      current.savings
+    );
+
+    await deleteRemovedRows(
+      "expenses",
+      previous.expenses,
+      current.expenses
+    );
+
+    await deleteRemovedRows(
+      "savings_goals",
+      previous.goals,
+      current.goals
+    );
 
     lastSynced = current;
+
+    // Keep the signed-in user's local backup up to date.
     localStorage.setItem(cacheKey, JSON.stringify(current));
   }
 
-  async function initialize(defaults) {
-    if (!client) throw new Error("Supabase client is missing.");
-
-    const user = window.monetaUser;
-    if (!user?.id) throw new Error("No signed-in user was found.");
-
-    userId = user.id;
-    cacheKey = `${LEGACY_KEY}_${userId}`;
-
+  async function loadCloudData(defaults) {
     const tables = [
       "expenses",
-      "budgets",
       "savings_goals",
-      "savings_transactions",
-      "activity_log"
+      "savings_transactions"
     ];
 
     const results = await Promise.all(
@@ -242,95 +281,167 @@ window.MonetaCloud = (() => {
     );
 
     const rows = {};
+
     tables.forEach((table, index) => {
       rows[table] = check(results[index], `Loading ${table} failed`);
     });
 
-    const resolved = {};
-    for (const table of tables) {
-      resolved[table] = await rows[table];
-    }
-
-    const settingsResult = await client.from("user_settings")
+    const settingsResult = await client
+      .from("user_settings")
       .select("*")
       .eq("user_id", userId)
       .maybeSingle();
 
-    const settings = await check(settingsResult, "Loading settings failed");
+    const settings = check(settingsResult, "Loading settings failed");
 
     const cloudHasData =
       Boolean(settings) ||
-      tables.some(table => resolved[table].length > 0);
+      tables.some(table => rows[table].length > 0);
+
+    if (!cloudHasData) {
+      return {
+        hasData: false,
+        data: null
+      };
+    }
+
+    const localCache = readLocal(cacheKey);
+
+    const data = {
+      ...clone(defaults),
+
+      categories: Array.isArray(settings?.categories)
+        ? settings.categories
+        : [...defaults.categories],
+
+      overallBudget: Number(settings?.overall_budget || 0),
+
+      savingsTarget: Number(settings?.monthly_savings_target || 0),
+
+      categoryBudgets:
+        settings?.category_budgets &&
+        typeof settings.category_budgets === "object" &&
+        !Array.isArray(settings.category_budgets)
+          ? settings.category_budgets
+          : {},
+
+      expenses: rows.expenses.map(item => ({
+        id: item.id,
+        name: item.name,
+        amount: Number(item.amount),
+        category: item.category,
+        payment: item.payment_method || "Other",
+        date: item.expense_date,
+        note: item.note || ""
+      })),
+
+      goals: rows.savings_goals.map(item => ({
+        id: item.id,
+        name: item.name,
+        target: Number(item.target_amount),
+        date: item.target_date || ""
+      })),
+
+      savings: rows.savings_transactions.map(item => ({
+        id: item.id,
+        amount: Number(item.amount),
+        type: item.transaction_type === "withdrawal"
+          ? "withdraw"
+          : "deposit",
+        date: item.transaction_date,
+        note: item.note || "",
+        goalId: item.goal_id
+      })),
+
+      // Undo history remains local to this user's browser.
+      activity: Array.isArray(localCache?.activity)
+        ? localCache.activity
+        : []
+    };
+
+    return {
+      hasData: true,
+      data
+    };
+  }
+
+  async function initialize(defaults) {
+    if (!client) {
+      throw new Error("Supabase client is missing.");
+    }
+
+    const user = window.monetaUser;
+
+    if (!user?.id) {
+      throw new Error("No signed-in user was found.");
+    }
+
+    userId = user.id;
+    cacheKey = `${CACHE_PREFIX}${userId}`;
+
+    const migrationStateKey = `${MIGRATION_PREFIX}${userId}`;
+
+    const migrationState = localStorage.getItem(migrationStateKey);
+    const migrationOwner = localStorage.getItem(MIGRATION_KEY);
+
+    // Always check the cloud before deciding whether to migrate.
+    const cloudResult = await loadCloudData(defaults);
 
     let data;
 
-    if (cloudHasData) {
-      const localCache = readLocal(cacheKey);
+    const shouldMigrate =
+      migrationState === "started" ||
+      (!cloudResult.hasData && migrationState !== "completed");
 
-      data = {
-        ...clone(defaults),
-        categories: settings?.categories || [...defaults.categories],
-        overallBudget: Number(settings?.overall_budget || 0),
-        savingsTarget: Number(settings?.monthly_savings_target || 0),
-        categoryBudgets: settings?.category_budgets || {},
-        expenses: resolved.expenses.map(item => ({
-          id: item.id,
-          name: item.name,
-          amount: Number(item.amount),
-          category: item.category,
-          payment: item.payment_method || "Other",
-          date: item.expense_date,
-          note: item.note || ""
-        })),
-        goals: resolved.savings_goals.map(item => ({
-          id: item.id,
-          name: item.name,
-          target: Number(item.target_amount),
-          date: item.target_date || ""
-        })),
-        savings: resolved.savings_transactions.map(item => ({
-          id: item.id,
-          amount: Number(item.amount),
-          type: item.transaction_type === "withdrawal" ? "withdraw" : "deposit",
-          date: item.transaction_date,
-          note: item.note || "",
-          goalId: item.goal_id
-        })),
-        activity: localCache?.activity || []
-      };
-    } else {
-      const migrationOwner = localStorage.getItem(MIGRATION_KEY);
-
+    if (shouldMigrate) {
       let source = null;
 
-      if (!migrationOwner) {
-        source = readLocal(LEGACY_KEY);
-      } else if (migrationOwner === userId) {
-        source = readLocal(cacheKey);
+      // The original legacy data may only be imported by its first owner.
+      if (!migrationOwner || migrationOwner === userId) {
+        source = readLocal(cacheKey) || readLocal(LEGACY_KEY);
       }
 
       data = normalizeData(source || defaults, defaults);
 
+      // Save prepared IDs before uploading so retries use the same IDs.
+      localStorage.setItem(cacheKey, JSON.stringify(data));
+      localStorage.setItem(migrationStateKey, "started");
+
       await writeAll(data);
 
-      localStorage.setItem(MIGRATION_KEY, userId);
+      if (!migrationOwner || migrationOwner === userId) {
+        localStorage.setItem(MIGRATION_KEY, userId);
+      }
+
+      localStorage.setItem(migrationStateKey, "completed");
+    } else if (cloudResult.hasData) {
+      // Existing cloud data is authoritative.
+      data = cloudResult.data;
+    } else {
+      // No cloud data and no legacy migration to perform.
+      data = normalizeData(readLocal(cacheKey) || defaults, defaults);
+      await writeAll(data);
     }
 
     data = normalizeData(data, defaults);
 
     lastSynced = clone(data);
+
     localStorage.setItem(cacheKey, JSON.stringify(data));
 
     return data;
   }
 
   function save(data) {
-    const snapshot = clone(data);
-
-    if (!userId) {
-      return Promise.reject(new Error("Cloud is not initialized."));
+    if (!userId || !cacheKey) {
+      return Promise.reject(
+        new Error("Cloud is not initialized.")
+      );
     }
 
+    const snapshot = clone(data);
+
+    // Queue writes so rapid changes do not overlap.
     saveQueue = saveQueue.then(
       () => sync(snapshot),
       () => sync(snapshot)
