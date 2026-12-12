@@ -1,17 +1,20 @@
 
 "use strict";
 
-const supabaseClient = window.supabaseClient;
+const client = window.supabaseClient;
 
 let authMode = "login";
 let dashboardLoaded = false;
 
 const authForm = document.getElementById("authForm");
 const authMessage = document.getElementById("authMessage");
+const submitButton = document.getElementById("authSubmit");
 
 function showAuthMessage(message, isError = false) {
   authMessage.textContent = message;
-  authMessage.className = isError ? "auth-message error" : "auth-message";
+  authMessage.className = isError
+    ? "auth-message error"
+    : "auth-message";
 }
 
 function setAuthMode(mode) {
@@ -25,7 +28,7 @@ function setAuthMode(mode) {
       ? "Start building a more mindful relationship with money."
       : "Sign in to access your personal financial space.";
 
-  document.getElementById("authSubmit").textContent =
+  submitButton.textContent =
     mode === "signup" ? "Create account" : "Sign in";
 
   document.getElementById("authSwitchText").textContent =
@@ -36,6 +39,7 @@ function setAuthMode(mode) {
   document.getElementById("authSwitchButton").textContent =
     mode === "signup" ? "Sign in" : "Create account";
 
+  document.getElementById("authPassword").value = "";
   showAuthMessage("");
 }
 
@@ -51,14 +55,22 @@ function openDashboard(user) {
 
   const script = document.createElement("script");
   script.src = "script.js";
+
   script.onerror = () => {
-    showAuthMessage("Could not load your dashboard. Please refresh.", true);
+    dashboardLoaded = false;
+    document.getElementById("appContent").hidden = true;
+    document.getElementById("authScreen").hidden = false;
+    showAuthMessage(
+      "Could not load your dashboard. Please refresh.",
+      true
+    );
   };
+
   document.body.appendChild(script);
 }
 
 async function checkSession() {
-  const { data, error } = await supabaseClient.auth.getSession();
+  const { data, error } = await client.auth.getSession();
 
   if (error) {
     showAuthMessage(error.message, true);
@@ -73,9 +85,16 @@ async function checkSession() {
 authForm.addEventListener("submit", async (event) => {
   event.preventDefault();
 
+  if (!client) {
+    showAuthMessage(
+      "Supabase is not configured. Please check your configuration.",
+      true
+    );
+    return;
+  }
+
   const email = document.getElementById("authEmail").value.trim();
   const password = document.getElementById("authPassword").value;
-  const submitButton = document.getElementById("authSubmit");
 
   submitButton.disabled = true;
   submitButton.textContent = "Please wait...";
@@ -83,7 +102,7 @@ authForm.addEventListener("submit", async (event) => {
 
   try {
     if (authMode === "signup") {
-      const { data, error } = await supabaseClient.auth.signUp({
+      const { data, error } = await client.auth.signUp({
         email,
         password,
         options: {
@@ -96,10 +115,12 @@ authForm.addEventListener("submit", async (event) => {
       if (data.session) {
         openDashboard(data.session.user);
       } else {
-        showAuthMessage("Account created! Please verify your email, then sign in.");
+        showAuthMessage(
+          "Account created! Please verify your email, then sign in."
+        );
       }
     } else {
-      const { data, error } = await supabaseClient.auth.signInWithPassword({
+      const { data, error } = await client.auth.signInWithPassword({
         email,
         password
       });
@@ -109,7 +130,10 @@ authForm.addEventListener("submit", async (event) => {
       openDashboard(data.user);
     }
   } catch (error) {
-    showAuthMessage(error.message || "Something went wrong. Please try again.", true);
+    showAuthMessage(
+      error.message || "Something went wrong. Please try again.",
+      true
+    );
   } finally {
     submitButton.disabled = false;
     submitButton.textContent =
@@ -122,7 +146,7 @@ document.getElementById("authSwitchButton").addEventListener("click", () => {
 });
 
 document.getElementById("logoutButton").addEventListener("click", async () => {
-  const { error } = await supabaseClient.auth.signOut();
+  const { error } = await client.auth.signOut();
 
   if (error) {
     alert(error.message);
@@ -132,12 +156,15 @@ document.getElementById("logoutButton").addEventListener("click", async () => {
   window.location.reload();
 });
 
-if (!supabaseClient) {
-  showAuthMessage("Supabase is not configured. Please check your configuration.", true);
+if (!client) {
+  showAuthMessage(
+    "Supabase is not configured. Please check your configuration.",
+    true
+  );
 } else {
   checkSession();
 
-  supabaseClient.auth.onAuthStateChange((event, session) => {
+  client.auth.onAuthStateChange((event, session) => {
     if (event === "SIGNED_IN" && session) {
       openDashboard(session.user);
     }
